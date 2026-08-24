@@ -235,6 +235,7 @@ Versioned, additive IMP-08 rows comparing consecutive trusted `cross_source_enti
 - Missing or zero previous score produces `new_signal` with undefined growth rather than division by zero or infinite growth.
 - `factor_breakdown_json` records thresholds, raw movement values, bounded factor components, final momentum score, and explanation.
 - `needs_review` evidence is returned as a diagnostic and is never persisted as a trusted momentum row.
+- A previous-week entity/region with no current trusted score is returned as a `missing_current_observation` diagnostic. Without completed collection coverage, it is not assigned a zero current score, persisted, or classified as `cooling`.
 
 Prototype label rules are intentionally conservative:
 
@@ -256,7 +257,7 @@ momentum_score =
   + mention_growth_component * 0.20
 ```
 
-Rebuild is transactional and idempotent for the selected momentum version and current week. It replaces only that derived bucket, preserves historical momentum versions/weeks, and rolls back if any replacement row fails validation.
+Rebuild is transactional and idempotent for the selected momentum version and current week. It persists only entities represented by a current trusted score, replaces only that derived bucket, preserves historical momentum versions/weeks, and rolls back if any replacement row fails validation.
 
 ## Multi-Source Foundation
 

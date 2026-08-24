@@ -3221,7 +3221,7 @@
           <h2>Aggregate Entity Momentum</h2>
           <p class="panel-note">
             Compare consecutive trusted cross-source score weeks by canonical entity and region.
-            Review-needed evidence remains outside momentum rankings.
+            Review-needed and missing-observation evidence remain outside momentum rankings.
           </p>
         </div>
         <button
@@ -3247,7 +3247,7 @@
         <span>Stable: {momentumStableRows}</span>
         <span>Cooling: {momentumCoolingRows}</span>
         <span>New signals: {momentumNewSignalRows}</span>
-        <span>Needs review: {momentumNeedsReviewRows}</span>
+        <span>Diagnostics: {momentumNeedsReviewRows}</span>
       </div>
 
       <div class="metrics-groups">
@@ -3279,7 +3279,7 @@
       </div>
 
       <div>
-        <h3>Needs Review Diagnostics</h3>
+        <h3>Momentum Diagnostics</h3>
         {@render MomentumDiagnosticList(momentumNeedsReview)}
       </div>
     </section>
@@ -3526,7 +3526,7 @@
       {/each}
     </div>
   {:else}
-    <p class="empty-state">No review-needed momentum diagnostics.</p>
+    <p class="empty-state">No momentum diagnostics.</p>
   {/if}
 {/snippet}
 

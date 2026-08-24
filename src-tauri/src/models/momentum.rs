@@ -6,6 +6,7 @@ pub const RISING_LABEL: &str = "rising";
 pub const STABLE_LABEL: &str = "stable";
 pub const COOLING_LABEL: &str = "cooling";
 pub const MOMENTUM_NEEDS_REVIEW_LABEL: &str = "needs_review";
+pub const MISSING_CURRENT_OBSERVATION_LABEL: &str = "missing_current_observation";
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct MomentumFactorBreakdown {

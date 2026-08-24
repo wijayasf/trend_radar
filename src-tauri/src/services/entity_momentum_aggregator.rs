@@ -1,12 +1,13 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use duckdb::{params, Connection, Transaction};
 
 use crate::models::cross_source::CROSS_SOURCE_SCORE_VERSION;
 use crate::models::momentum::{
     EntityMomentumAggregationResult, EntityMomentumPreview, MomentumDiagnostic,
-    MomentumFactorBreakdown, COOLING_LABEL, ENTITY_MOMENTUM_VERSION, MOMENTUM_NEEDS_REVIEW_LABEL,
-    NEW_SIGNAL_LABEL, RISING_LABEL, STABLE_LABEL,
+    MomentumFactorBreakdown, COOLING_LABEL, ENTITY_MOMENTUM_VERSION,
+    MISSING_CURRENT_OBSERVATION_LABEL, MOMENTUM_NEEDS_REVIEW_LABEL, NEW_SIGNAL_LABEL, RISING_LABEL,
+    STABLE_LABEL,
 };
 use crate::services::multi_source_repository::MultiSourceRepository;
 
@@ -49,7 +50,7 @@ pub fn aggregate_entity_momentum_metrics() -> Result<EntityMomentumAggregationRe
         Some((week_start, _)) => load_ranked_score_rows(connection, week_start)?,
         None => Vec::new(),
     };
-    let rows = compute_momentum_rows(
+    let (rows, missing_current_diagnostics) = compute_momentum_rows(
         &current_week_start,
         &current_week_end,
         previous_week.as_ref(),
@@ -60,6 +61,7 @@ pub fn aggregate_entity_momentum_metrics() -> Result<EntityMomentumAggregationRe
     replace_momentum_rows(connection, &current_week_start, &rows)?;
 
     let mut needs_review = load_needs_review_diagnostics(connection, &current_week_start)?;
+    needs_review.extend(missing_current_diagnostics);
     deduplicate_diagnostics(&mut needs_review);
 
     let top_rising_global = select_rows(&rows, Some("global"), RISING_LABEL, true);
@@ -110,7 +112,7 @@ pub fn aggregate_entity_momentum_metrics() -> Result<EntityMomentumAggregationRe
         stable,
         needs_review,
         message: format!(
-            "Built {} trusted momentum rows for {}{}. Review-needed evidence remains diagnostic only.",
+            "Built {} trusted momentum rows for {}{}. Review-needed and missing-observation evidence remain diagnostic only.",
             rows.len(), current_week_start, comparison
         ),
     })
@@ -230,7 +232,7 @@ fn compute_momentum_rows(
     previous_week: Option<&(String, String)>,
     current_rows: &[ScoreSnapshot],
     previous_rows: &[ScoreSnapshot],
-) -> Result<Vec<EntityMomentumPreview>, String> {
+) -> Result<(Vec<EntityMomentumPreview>, Vec<MomentumDiagnostic>), String> {
     let current_by_key: HashMap<(String, String), &ScoreSnapshot> = current_rows
         .iter()
         .map(|row| ((row.entity_id.clone(), row.region.clone()), row))
@@ -239,44 +241,62 @@ fn compute_momentum_rows(
         .iter()
         .map(|row| ((row.entity_id.clone(), row.region.clone()), row))
         .collect();
-    let mut keys: HashSet<(String, String)> = current_by_key.keys().cloned().collect();
-    keys.extend(previous_by_key.keys().cloned());
-    let mut keys: Vec<_> = keys.into_iter().collect();
-    keys.sort();
-
-    keys.into_iter()
+    let mut current_keys: Vec<_> = current_by_key.keys().cloned().collect();
+    current_keys.sort();
+    let rows = current_keys
+        .into_iter()
         .map(|key| {
             build_momentum_row(
                 current_week_start,
                 current_week_end,
                 previous_week,
-                current_by_key.get(&key).copied(),
+                current_by_key[&key],
                 previous_by_key.get(&key).copied(),
             )
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut previous_only_keys: Vec<_> = previous_by_key
+        .keys()
+        .filter(|key| !current_by_key.contains_key(*key))
+        .cloned()
+        .collect();
+    previous_only_keys.sort();
+    let diagnostics = previous_only_keys
+        .into_iter()
+        .map(|key| {
+            let previous = previous_by_key[&key];
+            MomentumDiagnostic {
+                entity_name: previous.canonical_name.clone(),
+                entity_type: Some(previous.entity_type.clone()),
+                region: Some(previous.region.clone()),
+                momentum_label: MISSING_CURRENT_OBSERVATION_LABEL.to_string(),
+                reason: "Previous score exists, but current-week trusted score is missing. Without collection coverage, this is diagnostic only and not treated as cooling.".to_string(),
+                source_record_key: None,
+            }
+        })
+        .collect();
+
+    Ok((rows, diagnostics))
 }
 
 fn build_momentum_row(
     current_week_start: &str,
     current_week_end: &str,
     previous_week: Option<&(String, String)>,
-    current: Option<&ScoreSnapshot>,
+    current: &ScoreSnapshot,
     previous: Option<&ScoreSnapshot>,
 ) -> Result<EntityMomentumPreview, String> {
-    let identity = current.or(previous).ok_or_else(|| {
-        "Momentum row requires either a current or previous trusted score.".to_string()
-    })?;
-    let current_score = current.map(|row| row.score).unwrap_or(0.0);
+    let current_score = current.score;
     let previous_score = previous.map(|row| row.score);
     let score_delta = round_two(current_score - previous_score.unwrap_or(0.0));
     let score_growth_pct = growth_pct(current_score, previous_score);
-    let current_rank = current.map(|row| row.rank);
+    let current_rank = Some(current.rank);
     let previous_rank = previous.map(|row| row.rank);
     let rank_delta = current_rank
         .zip(previous_rank)
         .map(|(current, previous)| previous as i64 - current as i64);
-    let current_mentions = current.map(|row| row.mentions).unwrap_or(0);
+    let current_mentions = current.mentions;
     let previous_mentions = previous.map(|row| row.mentions).unwrap_or(0);
     let mention_delta = current_mentions as i64 - previous_mentions as i64;
     let mention_growth_pct = if previous.is_some() && previous_mentions > 0 {
@@ -287,23 +307,19 @@ fn build_momentum_row(
         None
     };
 
-    let score_component =
-        directional_component(score_growth_pct, current.is_some(), previous.is_some());
+    let score_component = directional_component(score_growth_pct, previous.is_some());
     let rank_component = match rank_delta {
         Some(delta) => clamp(50.0 + delta as f64 * 12.5),
-        None if current.is_some() => 75.0,
-        None => 0.0,
+        None => 75.0,
     };
     let mention_component = match mention_growth_pct {
         Some(growth) => clamp(50.0 + growth * 0.5),
-        None if current.is_some() => 75.0,
-        None => 0.0,
+        None => 75.0,
     };
     let momentum_score =
         round_two(score_component * 0.5 + rank_component * 0.3 + mention_component * 0.2);
     let has_comparable_previous = previous_score.is_some_and(|score| score > 0.0);
     let momentum_label = classify_momentum(
-        current.is_some(),
         has_comparable_previous,
         score_growth_pct,
         rank_delta,
@@ -311,12 +327,7 @@ fn build_momentum_row(
         previous_mentions,
         momentum_score,
     );
-    let reason = momentum_reason(
-        momentum_label,
-        score_growth_pct,
-        rank_delta,
-        current.is_some(),
-    );
+    let reason = momentum_reason(momentum_label, score_growth_pct, rank_delta);
     let factors = MomentumFactorBreakdown {
         score_growth_threshold_pct: SCORE_GROWTH_THRESHOLD_PCT,
         rank_change_threshold: RANK_CHANGE_THRESHOLD,
@@ -346,10 +357,10 @@ fn build_momentum_row(
         week_end: current_week_end.to_string(),
         previous_week_start: previous_week.map(|week| week.0.clone()),
         previous_week_end: previous_week.map(|week| week.1.clone()),
-        entity_id: identity.entity_id.clone(),
-        canonical_name: identity.canonical_name.clone(),
-        entity_type: identity.entity_type.clone(),
-        region: identity.region.clone(),
+        entity_id: current.entity_id.clone(),
+        canonical_name: current.canonical_name.clone(),
+        entity_type: current.entity_type.clone(),
+        region: current.region.clone(),
         current_score: round_two(current_score),
         previous_score: previous_score.map(round_two),
         score_delta,
@@ -375,17 +386,15 @@ fn growth_pct(current: f64, previous: Option<f64>) -> Option<f64> {
         .map(|previous| round_two((current - previous) / previous * 100.0))
 }
 
-fn directional_component(growth: Option<f64>, has_current: bool, has_previous: bool) -> f64 {
+fn directional_component(growth: Option<f64>, has_previous: bool) -> f64 {
     match growth {
         Some(value) => clamp(50.0 + value),
-        None if has_current && !has_previous => 75.0,
-        None if !has_current && has_previous => 0.0,
+        None if !has_previous => 75.0,
         None => 50.0,
     }
 }
 
 fn classify_momentum(
-    has_current: bool,
     has_comparable_previous: bool,
     score_growth_pct: Option<f64>,
     rank_delta: Option<i64>,
@@ -393,11 +402,8 @@ fn classify_momentum(
     previous_mentions: usize,
     momentum_score: f64,
 ) -> &'static str {
-    if has_current && !has_comparable_previous {
+    if !has_comparable_previous {
         return NEW_SIGNAL_LABEL;
-    }
-    if !has_current && has_comparable_previous {
-        return COOLING_LABEL;
     }
 
     let mention_baseline_is_sufficient = previous_mentions >= MINIMUM_PREVIOUS_MENTIONS;
@@ -419,12 +425,7 @@ fn classify_momentum(
     }
 }
 
-fn momentum_reason(
-    label: &str,
-    score_growth_pct: Option<f64>,
-    rank_delta: Option<i64>,
-    has_current: bool,
-) -> String {
+fn momentum_reason(label: &str, score_growth_pct: Option<f64>, rank_delta: Option<i64>) -> String {
     match label {
         NEW_SIGNAL_LABEL => "First trusted score in the comparable weekly window; growth is intentionally left undefined.".to_string(),
         RISING_LABEL => format!(
@@ -432,7 +433,6 @@ fn momentum_reason(
             display_percent(score_growth_pct),
             display_delta(rank_delta)
         ),
-        COOLING_LABEL if !has_current => "The entity had a trusted score in the previous week but no trusted score in the current week.".to_string(),
         COOLING_LABEL => format!(
             "Trusted score is cooling: score growth {} and regional rank change {} (negative means decline).",
             display_percent(score_growth_pct),
@@ -692,10 +692,14 @@ fn deduplicate_diagnostics(diagnostics: &mut Vec<MomentumDiagnostic>) {
             .to_lowercase()
             .cmp(&right.entity_name.to_lowercase())
             .then(left.source_record_key.cmp(&right.source_record_key))
+            .then(left.region.cmp(&right.region))
+            .then(left.momentum_label.cmp(&right.momentum_label))
     });
     diagnostics.dedup_by(|left, right| {
         left.entity_name.eq_ignore_ascii_case(&right.entity_name)
             && left.source_record_key == right.source_record_key
+            && left.region == right.region
+            && left.momentum_label == right.momentum_label
     });
 }
 
@@ -743,23 +747,19 @@ mod tests {
     #[test]
     fn classifies_new_rising_stable_and_cooling_signals() {
         assert_eq!(
-            classify_momentum(true, false, None, None, None, 0, 75.0),
+            classify_momentum(false, None, None, None, 0, 75.0),
             NEW_SIGNAL_LABEL
         );
         assert_eq!(
-            classify_momentum(true, true, Some(25.0), Some(0), Some(0.0), 4, 70.0),
+            classify_momentum(true, Some(25.0), Some(0), Some(0.0), 4, 70.0),
             RISING_LABEL
         );
         assert_eq!(
-            classify_momentum(true, true, Some(4.0), Some(0), Some(4.0), 4, 53.0),
+            classify_momentum(true, Some(4.0), Some(0), Some(4.0), 4, 53.0),
             STABLE_LABEL
         );
         assert_eq!(
-            classify_momentum(true, true, Some(-25.0), Some(0), Some(-25.0), 4, 30.0,),
-            COOLING_LABEL
-        );
-        assert_eq!(
-            classify_momentum(false, true, Some(-100.0), None, Some(-100.0), 4, 0.0),
+            classify_momentum(true, Some(-25.0), Some(0), Some(-25.0), 4, 30.0),
             COOLING_LABEL
         );
     }
@@ -767,11 +767,11 @@ mod tests {
     #[test]
     fn classifies_two_place_rank_changes_directionally() {
         assert_eq!(
-            classify_momentum(true, true, Some(0.0), Some(2), Some(0.0), 4, 65.0),
+            classify_momentum(true, Some(0.0), Some(2), Some(0.0), 4, 65.0),
             RISING_LABEL
         );
         assert_eq!(
-            classify_momentum(true, true, Some(0.0), Some(-2), Some(0.0), 4, 35.0),
+            classify_momentum(true, Some(0.0), Some(-2), Some(0.0), 4, 35.0),
             COOLING_LABEL
         );
     }
@@ -779,15 +779,15 @@ mod tests {
     #[test]
     fn mention_growth_requires_a_minimum_baseline() {
         assert_eq!(
-            classify_momentum(true, true, Some(0.0), Some(0), Some(100.0), 1, 60.0),
+            classify_momentum(true, Some(0.0), Some(0), Some(100.0), 1, 60.0),
             STABLE_LABEL
         );
         assert_eq!(
-            classify_momentum(true, true, Some(0.0), Some(0), Some(50.0), 4, 60.0),
+            classify_momentum(true, Some(0.0), Some(0), Some(50.0), 4, 60.0),
             RISING_LABEL
         );
         assert_eq!(
-            classify_momentum(true, true, Some(0.0), Some(0), Some(-50.0), 4, 40.0),
+            classify_momentum(true, Some(0.0), Some(0), Some(-50.0), 4, 40.0),
             COOLING_LABEL
         );
     }
@@ -795,7 +795,7 @@ mod tests {
     #[test]
     fn missing_previous_score_has_no_infinite_growth() {
         let current = score_snapshot("Claude Code", "global", 70.0, 8, 1);
-        let row = build_momentum_row("2026-08-17", "2026-08-23", None, Some(&current), None)
+        let row = build_momentum_row("2026-08-17", "2026-08-23", None, &current, None)
             .expect("new signal should build");
         let factors: MomentumFactorBreakdown =
             serde_json::from_str(&row.factor_breakdown_json).expect("factor payload should parse");
@@ -811,12 +811,66 @@ mod tests {
             "2026-08-17",
             "2026-08-23",
             Some(&previous_week),
-            Some(&current),
+            &current,
             Some(&zero_previous),
         )
         .expect("zero baseline should build");
         assert_eq!(zero_baseline_row.momentum_label, NEW_SIGNAL_LABEL);
         assert_eq!(zero_baseline_row.score_growth_pct, None);
+    }
+
+    #[test]
+    fn previous_only_score_is_diagnostic_without_collection_coverage() {
+        with_test_database("previous-only-diagnostic", |database_path| {
+            let connection = Connection::open(database_path).expect("test database should open");
+            insert_score(
+                &connection,
+                "11111111-1111-1111-1111-111111111111",
+                "Caveman",
+                "global",
+                "2026-08-10",
+                "2026-08-16",
+                60.0,
+                6,
+            );
+            insert_score(
+                &connection,
+                "22222222-2222-2222-2222-222222222222",
+                "Claude Code",
+                "global",
+                "2026-08-17",
+                "2026-08-23",
+                65.0,
+                8,
+            );
+            drop(connection);
+
+            let result = aggregate_entity_momentum_metrics()
+                .expect("coverage-safe momentum aggregation should pass");
+
+            assert_eq!(result.rows_generated, 1);
+            assert_eq!(result.cooling_rows, 0);
+            assert_eq!(result.needs_review_rows, 1);
+            let diagnostic = result
+                .needs_review
+                .iter()
+                .find(|item| item.entity_name == "Caveman")
+                .expect("previous-only entity should be diagnostic");
+            assert_eq!(diagnostic.momentum_label, MISSING_CURRENT_OBSERVATION_LABEL);
+            assert_eq!(diagnostic.region.as_deref(), Some("global"));
+            assert!(diagnostic.reason.contains("Without collection coverage"));
+            assert!(diagnostic.reason.contains("not treated as cooling"));
+
+            let connection = Connection::open(database_path).expect("test database should reopen");
+            let persisted_previous_only: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM entity_momentum_metrics WHERE entity_id = CAST('11111111-1111-1111-1111-111111111111' AS UUID) AND week_start = CAST('2026-08-17' AS DATE)",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("previous-only persistence count should load");
+            assert_eq!(persisted_previous_only, 0);
+        });
     }
 
     #[test]
