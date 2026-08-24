@@ -1,40 +1,40 @@
 # Latest Handoff
 
-Date: 2026-08-21
-Session: 058-pr-5-self-review
+Date: 2026-08-24
+Session: 062-imp-08-missing-current-coverage-patch
 Agent: Codex
 
 ## Current State
 
-PR #1 through PR #4 are merged on `main`. Draft PR #5 contains the validated IMP-07 Cross-source Score Prototype on `feature/imp-07-cross-source-score-prototype`. Its push and pull-request CI runs are green, the PR is merge-clean, and the self-review conclusion is `APPROVE AS DRAFT CHECKPOINT`. Human review remains pending; PR #5 was not merged and IMP-08 was not started.
+PR #6 remains open and draft on `feature/imp-08-momentum-wow-velocity`. Its self-review blocker is addressed by the focused coverage-safe patch: previous-week-only score evidence no longer becomes a persisted `cooling` row without completed current-week collection coverage.
 
 ## Key Changes
 
-- Added additive, versioned, transactional `cross_source_entity_scores` persistence.
-- Added deterministic conversation, registry, source-diversity, review-confidence, recency, sentiment, and cost factors under `cross-source-v1-proposal`.
-- Added `aggregate_cross_source_entity_scores()` with separate Indonesia/Global ranking and non-ranked diagnostics.
-- Added a read-only Cross-source Score Preview panel.
-- Added fixture oracle, registry gate, idempotency, additive schema, weekly compatibility, historical-week preservation, and rollback tests using unique scoped DuckDB paths.
-- Preserved collectors, identity semantics, weekly tables, and report export behavior.
+- Trusted momentum persistence now iterates current-week keys only.
+- Current rows continue to compare against optional consecutive previous rows.
+- Previous-only entity/region keys return `missing_current_observation` diagnostics with an explicit no-coverage explanation.
+- Diagnostic evidence is displayed in the existing preview under clearer `Momentum Diagnostics` wording.
+- The unsafe missing-current cooling expectation was replaced by a persistence-level regression test.
+- Schema documentation now states the persisted-versus-diagnostic boundary.
 
 ## Validation Snapshot
 
-- Targeted cross-source tests passed: 5 passed, 0 failed.
-- Frontend build, Rust format, locked check, diff check, and tracked-file secret scan passed; seven unchanged dead-code warnings remain.
-- Parallel and serial suites each passed: 91 passed, 0 failed, 1 intentionally ignored live Threads test.
-- PR #5 Frontend build, Rust validation, and Tracked secret scan checks all passed for both workflow triggers.
-- Diff inspection found no `DATABASE_PATH` environment mutation.
+- Targeted momentum suite passed: 9 passed, 0 failed.
+- Frontend build, Rust format, and locked check passed.
+- Parallel and serial suites each passed: 100 passed, 0 failed, 1 intentionally ignored live Threads test.
+- Seven pre-existing dead-code warnings remain unchanged.
+- `git diff --check` and requested security scans passed.
 - No live Threads, Apify, or ExplainX call ran.
+- No schema migration, source-table mutation, or process-global `DATABASE_PATH` mutation was introduced.
 
 ## Pending
 
-- Human-review draft PR #5 schema additivity, fixture score parity, registry gating, diagnostics, and UI explainability.
-- Consider the non-blocking JSON traceability notes from session 058 before a later score-version revision.
-- Do not start momentum, WoW, velocity, or Programming Fit work.
+- Wait for PR #6 CI and repeat self-review before considering it ready.
+- Do not merge PR #6 or start IMP-09 before explicit approval.
 
 ## Risk Note
 
-The fixture locks the prototype formula and score version. Production recency decay remains uncalibrated, source diversity currently uses count-level weekly evidence, and non-ranked diagnostic cases must never be persisted as trusted score rows. Factor and source-evidence JSON are sufficient for this checkpoint but should become more self-contained with weights/version and explicit source/review labels in a future score-version revision.
+Collection coverage is intentionally not modeled in this patch, so previous-only evidence remains diagnostic rather than directional. Two-place rank movement may still be aggressive for sparse regional cohorts and should be calibrated later using a minimum cohort or volume guard.
 
 ## Token Usage
 

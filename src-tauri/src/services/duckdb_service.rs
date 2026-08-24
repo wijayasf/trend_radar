@@ -675,6 +675,53 @@ CREATE INDEX IF NOT EXISTS idx_cross_source_scores_entity
     ON cross_source_entity_scores(entity_id, week_start, score_version);
 "#;
 
+const ENTITY_MOMENTUM_SCHEMA_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS entity_momentum_metrics (
+    id UUID PRIMARY KEY DEFAULT uuid(),
+    momentum_version TEXT NOT NULL,
+    week_start DATE NOT NULL,
+    week_end DATE NOT NULL,
+    previous_week_start DATE,
+    previous_week_end DATE,
+    entity_id UUID NOT NULL,
+    canonical_name TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    region TEXT NOT NULL,
+    current_score DOUBLE NOT NULL,
+    previous_score DOUBLE,
+    score_delta DOUBLE NOT NULL,
+    score_growth_pct DOUBLE,
+    current_rank BIGINT,
+    previous_rank BIGINT,
+    rank_delta BIGINT,
+    current_mentions BIGINT NOT NULL DEFAULT 0,
+    previous_mentions BIGINT NOT NULL DEFAULT 0,
+    mention_delta BIGINT NOT NULL DEFAULT 0,
+    mention_growth_pct DOUBLE,
+    momentum_score DOUBLE NOT NULL,
+    momentum_label TEXT NOT NULL,
+    factor_breakdown_json TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (momentum_version, week_start, entity_id, region),
+    CHECK (region IN ('indonesia', 'global')),
+    CHECK (momentum_label IN ('new_signal', 'rising', 'stable', 'cooling')),
+    CHECK (current_score BETWEEN 0.0 AND 100.0),
+    CHECK (previous_score IS NULL OR previous_score BETWEEN 0.0 AND 100.0),
+    CHECK (current_rank IS NULL OR current_rank > 0),
+    CHECK (previous_rank IS NULL OR previous_rank > 0),
+    CHECK (current_mentions >= 0),
+    CHECK (previous_mentions >= 0),
+    CHECK (momentum_score BETWEEN 0.0 AND 100.0)
+);
+
+CREATE INDEX IF NOT EXISTS idx_entity_momentum_region_score
+    ON entity_momentum_metrics(momentum_version, week_start, region, momentum_score);
+
+CREATE INDEX IF NOT EXISTS idx_entity_momentum_entity
+    ON entity_momentum_metrics(entity_id, week_start, momentum_version);
+"#;
+
 const LEGACY_COMPATIBILITY_OBJECT: &str = "agent_mentions_compatible";
 const LEGACY_LOCAL_DATABASE_MESSAGE: &str = "Legacy local DuckDB metadata detected. Stop the app and remove data/app.duckdb only if you want a clean local demo database.";
 
@@ -1191,6 +1238,9 @@ pub fn reset_local_pipeline_data() -> Result<String, String> {
     connection
         .execute("DELETE FROM weekly_agent_metrics", [])
         .map_err(|error| reset_error("weekly metrics", error))?;
+    connection
+        .execute("DELETE FROM entity_momentum_metrics", [])
+        .map_err(|error| reset_error("entity momentum metrics", error))?;
     connection
         .execute("DELETE FROM cross_source_entity_scores", [])
         .map_err(|error| reset_error("cross-source scores", error))?;
@@ -2528,7 +2578,12 @@ fn run_schema_initialization(connection: &Connection) -> Result<(), String> {
         .map_err(|error| format!("DuckDB ExplainX schema initialization failed: {error}"))?;
     connection
         .execute_batch(CROSS_SOURCE_SCORE_SCHEMA_SQL)
-        .map_err(|error| format!("DuckDB cross-source score schema initialization failed: {error}"))
+        .map_err(|error| {
+            format!("DuckDB cross-source score schema initialization failed: {error}")
+        })?;
+    connection
+        .execute_batch(ENTITY_MOMENTUM_SCHEMA_SQL)
+        .map_err(|error| format!("DuckDB entity momentum schema initialization failed: {error}"))
 }
 
 #[cfg(test)]

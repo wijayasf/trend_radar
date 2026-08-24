@@ -6,6 +6,7 @@ pub mod cross_source_score_aggregator;
 pub mod discovery_crawler;
 pub mod duckdb_service;
 pub mod entity_detector;
+pub mod entity_momentum_aggregator;
 pub mod explainx_importer;
 pub mod external_identity_review;
 #[allow(dead_code)]

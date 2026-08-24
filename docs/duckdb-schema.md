@@ -11,6 +11,7 @@ This is the MVP local storage boundary for AI Agent Trend Radar. It is intention
 - `weekly_agent_metrics` stores report-ready weekly aggregates by agent and region.
 - `weekly_entity_metrics` stores canonical UUID-based weekly aggregates for resolved mentions.
 - `cross_source_entity_scores` stores versioned trusted-ranking scores derived from canonical conversation metrics and approved registry evidence.
+- `entity_momentum_metrics` stores versioned week-over-week movement derived only from trusted cross-source score rows.
 - `canonical_entities` stores opaque, source-independent AI technology identities.
 - `source_collection_runs` stores bounded external-source collection attempts.
 - `source_records` stores durable external objects outside the Threads post model.
@@ -219,6 +220,44 @@ cross_source_score =
   + review_confidence_score * 0.10
   + recency_score           * 0.05
 ```
+
+### entity_momentum_metrics
+
+Versioned, additive IMP-08 rows comparing consecutive trusted `cross_source_entity_scores` weeks. This table does not replace or mutate cross-source scores or either weekly metrics table.
+
+- Unique momentum bucket: `(momentum_version, week_start, entity_id, region)`.
+- Formula version: `entity-momentum-v1-proposal`.
+- Current bucket: latest trusted `cross-source-v1-proposal` score week.
+- Previous bucket: used only when the immediately preceding available week starts exactly seven days earlier. A non-consecutive historical week is not treated as comparable.
+- Canonical snapshot: entity UUID, name, type, and separate `indonesia` or `global` region.
+- Movement fields: current/previous score, score delta/growth, current/previous regional rank, rank delta, current/previous mentions, and mention delta/growth.
+- `rank_delta` is previous rank minus current rank, so a positive value means improvement.
+- Missing or zero previous score produces `new_signal` with undefined growth rather than division by zero or infinite growth.
+- `factor_breakdown_json` records thresholds, raw movement values, bounded factor components, final momentum score, and explanation.
+- `needs_review` evidence is returned as a diagnostic and is never persisted as a trusted momentum row.
+- A previous-week entity/region with no current trusted score is returned as a `missing_current_observation` diagnostic. Without completed collection coverage, it is not assigned a zero current score, persisted, or classified as `cooling`.
+
+Prototype label rules are intentionally conservative:
+
+```text
+new_signal = current trusted score exists and comparable previous score is missing or zero
+rising     = score growth >= 25%, rank improves by >= 2, or mention growth >= 50%
+stable     = directional movement remains inside those thresholds
+cooling    = score decline >= 25%, rank drops by >= 2, or mention decline >= 50%
+```
+
+Mention-growth labels require at least three mentions in the previous week, preventing a sparse `1 -> 2` change from becoming an aggressive momentum signal. Conflicting positive and negative threshold signals use the bounded momentum score: `>=55` is rising, `<=45` is cooling, and the neutral band is stable.
+
+The momentum score is an explainability aid in the `0..100` range, centered near 50 for neutral movement:
+
+```text
+momentum_score =
+    score_growth_component * 0.50
+  + rank_change_component  * 0.30
+  + mention_growth_component * 0.20
+```
+
+Rebuild is transactional and idempotent for the selected momentum version and current week. It persists only entities represented by a current trusted score, replaces only that derived bucket, preserves historical momentum versions/weeks, and rolls back if any replacement row fails validation.
 
 ## Multi-Source Foundation
 
