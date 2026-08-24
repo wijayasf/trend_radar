@@ -210,6 +210,23 @@
   let crossSourceNeedsReview: CrossSourceScoreDiagnostic[] = [];
   let crossSourceExcluded: CrossSourceScoreDiagnostic[] = [];
   let isAggregatingCrossSourceScores = false;
+  let momentumStatus = 'Idle';
+  let momentumVersion = 'none';
+  let momentumWeek = 'none';
+  let momentumPreviousWeek = 'none';
+  let momentumRows = 0;
+  let momentumRisingRows = 0;
+  let momentumStableRows = 0;
+  let momentumCoolingRows = 0;
+  let momentumNewSignalRows = 0;
+  let momentumNeedsReviewRows = 0;
+  let momentumTopRisingGlobal: EntityMomentumPreview[] = [];
+  let momentumTopRisingIndonesia: EntityMomentumPreview[] = [];
+  let momentumCooling: EntityMomentumPreview[] = [];
+  let momentumNewSignals: EntityMomentumPreview[] = [];
+  let momentumStable: EntityMomentumPreview[] = [];
+  let momentumNeedsReview: MomentumDiagnostic[] = [];
+  let isAggregatingMomentum = false;
   let markdownExportStatus = 'Idle';
   let csvExportStatus = 'Idle';
   let markdownExportPath = '';
@@ -652,6 +669,63 @@
     message: string;
   };
 
+  type EntityMomentumPreview = {
+    momentum_version: string;
+    week_start: string;
+    week_end: string;
+    previous_week_start: string | null;
+    previous_week_end: string | null;
+    entity_id: string;
+    canonical_name: string;
+    entity_type: string;
+    region: string;
+    current_score: number;
+    previous_score: number | null;
+    score_delta: number;
+    score_growth_pct: number | null;
+    current_rank: number | null;
+    previous_rank: number | null;
+    rank_delta: number | null;
+    current_mentions: number;
+    previous_mentions: number;
+    mention_delta: number;
+    mention_growth_pct: number | null;
+    momentum_score: number;
+    momentum_label: string;
+    factor_breakdown_json: string;
+    explanation: string;
+  };
+
+  type MomentumDiagnostic = {
+    entity_name: string;
+    entity_type: string | null;
+    region: string | null;
+    momentum_label: string;
+    reason: string;
+    source_record_key: string | null;
+  };
+
+  type EntityMomentumAggregationResult = {
+    momentum_version: string;
+    week_start: string | null;
+    week_end: string | null;
+    previous_week_start: string | null;
+    previous_week_end: string | null;
+    rows_generated: number;
+    rising_rows: number;
+    stable_rows: number;
+    cooling_rows: number;
+    new_signal_rows: number;
+    needs_review_rows: number;
+    top_rising_global: EntityMomentumPreview[];
+    top_rising_indonesia: EntityMomentumPreview[];
+    cooling: EntityMomentumPreview[];
+    new_signals: EntityMomentumPreview[];
+    stable: EntityMomentumPreview[];
+    needs_review: MomentumDiagnostic[];
+    message: string;
+  };
+
   type ReportExportResult = {
     file_path: string;
     rows_exported: number;
@@ -831,6 +905,17 @@
     return isRunningFullSampleDemo || isRunningFullRealFlow;
   }
 
+  function formatSigned(value: number) {
+    return `${value > 0 ? '+' : ''}${Number.isInteger(value) ? value : value.toFixed(2)}`;
+  }
+
+  function formatMomentumLabel(label: string) {
+    return label
+      .split('_')
+      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+      .join(' ');
+  }
+
   function friendlyError(error: unknown) {
     const raw = String(error);
     if (raw.includes('code=10') || raw.includes('Application does not have permission')) {
@@ -1001,6 +1086,22 @@
       crossSourceWatchlist = [];
       crossSourceNeedsReview = [];
       crossSourceExcluded = [];
+      momentumStatus = 'Idle';
+      momentumVersion = 'none';
+      momentumWeek = 'none';
+      momentumPreviousWeek = 'none';
+      momentumRows = 0;
+      momentumRisingRows = 0;
+      momentumStableRows = 0;
+      momentumCoolingRows = 0;
+      momentumNewSignalRows = 0;
+      momentumNeedsReviewRows = 0;
+      momentumTopRisingGlobal = [];
+      momentumTopRisingIndonesia = [];
+      momentumCooling = [];
+      momentumNewSignals = [];
+      momentumStable = [];
+      momentumNeedsReview = [];
       resetDiscoveryDiagnostics();
       await loadCandidateEntities();
     } catch (error) {
@@ -1747,6 +1848,55 @@
       crossSourceStatus = `error: ${friendlyError(error)}`;
     } finally {
       isAggregatingCrossSourceScores = false;
+    }
+  }
+
+  async function aggregateEntityMomentumMetrics() {
+    if (isAggregatingMomentum) return;
+
+    isAggregatingMomentum = true;
+    momentumStatus = 'Aggregating momentum metrics...';
+    momentumRows = 0;
+    momentumRisingRows = 0;
+    momentumStableRows = 0;
+    momentumCoolingRows = 0;
+    momentumNewSignalRows = 0;
+    momentumNeedsReviewRows = 0;
+    momentumTopRisingGlobal = [];
+    momentumTopRisingIndonesia = [];
+    momentumCooling = [];
+    momentumNewSignals = [];
+    momentumStable = [];
+    momentumNeedsReview = [];
+
+    try {
+      const result = await invoke<EntityMomentumAggregationResult>(
+        'aggregate_entity_momentum_metrics',
+      );
+      momentumVersion = result.momentum_version;
+      momentumWeek = result.week_start
+        ? `${result.week_start} to ${result.week_end ?? result.week_start}`
+        : 'none';
+      momentumPreviousWeek = result.previous_week_start
+        ? `${result.previous_week_start} to ${result.previous_week_end ?? result.previous_week_start}`
+        : 'none';
+      momentumRows = result.rows_generated;
+      momentumRisingRows = result.rising_rows;
+      momentumStableRows = result.stable_rows;
+      momentumCoolingRows = result.cooling_rows;
+      momentumNewSignalRows = result.new_signal_rows;
+      momentumNeedsReviewRows = result.needs_review_rows;
+      momentumTopRisingGlobal = result.top_rising_global;
+      momentumTopRisingIndonesia = result.top_rising_indonesia;
+      momentumCooling = result.cooling;
+      momentumNewSignals = result.new_signals;
+      momentumStable = result.stable;
+      momentumNeedsReview = result.needs_review;
+      momentumStatus = result.message;
+    } catch (error) {
+      momentumStatus = `error: ${friendlyError(error)}`;
+    } finally {
+      isAggregatingMomentum = false;
     }
   }
 
@@ -3064,6 +3214,76 @@
       </div>
     </section>
 
+    <section class="detector-panel" aria-label="Momentum and week-over-week preview">
+      <div class="detector-header">
+        <div>
+          <p class="panel-label">5. Momentum / WoW Preview</p>
+          <h2>Aggregate Entity Momentum</h2>
+          <p class="panel-note">
+            Compare consecutive trusted cross-source score weeks by canonical entity and region.
+            Review-needed evidence remains outside momentum rankings.
+          </p>
+        </div>
+        <button
+          type="button"
+          on:click={aggregateEntityMomentumMetrics}
+          disabled={isAggregatingMomentum || isFullFlowRunning()}
+        >
+          {#if isAggregatingMomentum}
+            {@render LoadingLabel('Comparing...')}
+          {:else}
+            Aggregate Momentum Metrics
+          {/if}
+        </button>
+      </div>
+
+      <div class="collector-result detector-result" aria-live="polite">
+        <span>Status: {momentumStatus}</span>
+        <span>Version: {momentumVersion}</span>
+        <span>Current week: {momentumWeek}</span>
+        <span>Previous week: {momentumPreviousWeek}</span>
+        <span>Rows: {momentumRows}</span>
+        <span>Rising: {momentumRisingRows}</span>
+        <span>Stable: {momentumStableRows}</span>
+        <span>Cooling: {momentumCoolingRows}</span>
+        <span>New signals: {momentumNewSignalRows}</span>
+        <span>Needs review: {momentumNeedsReviewRows}</span>
+      </div>
+
+      <div class="metrics-groups">
+        <div>
+          <h3>Rising Indonesia</h3>
+          {@render MomentumTable(momentumTopRisingIndonesia)}
+        </div>
+        <div>
+          <h3>Rising Global</h3>
+          {@render MomentumTable(momentumTopRisingGlobal)}
+        </div>
+      </div>
+
+      <div class="metrics-groups diagnostic-groups">
+        <div>
+          <h3>New Signals</h3>
+          {@render MomentumTable(momentumNewSignals)}
+        </div>
+        <div>
+          <h3>Cooling</h3>
+          {@render MomentumTable(momentumCooling)}
+        </div>
+        {#if momentumStable.length > 0}
+          <div>
+            <h3>Stable</h3>
+            {@render MomentumTable(momentumStable)}
+          </div>
+        {/if}
+      </div>
+
+      <div>
+        <h3>Needs Review Diagnostics</h3>
+        {@render MomentumDiagnosticList(momentumNeedsReview)}
+      </div>
+    </section>
+
     <section class="detector-panel" aria-label="Report export">
       <div class="detector-header">
         <div>
@@ -3241,6 +3461,72 @@
     </div>
   {:else}
     <p class="empty-state">No diagnostics in this category.</p>
+  {/if}
+{/snippet}
+
+{#snippet MomentumTable(metrics: EntityMomentumPreview[])}
+  {#if metrics.length > 0}
+    <div class="metrics-table-wrap">
+      <table class="metrics-table momentum-table">
+        <thead>
+          <tr>
+            <th>Entity</th>
+            <th>Region</th>
+            <th>Current</th>
+            <th>Previous</th>
+            <th>Score delta</th>
+            <th>Rank change</th>
+            <th>Mention change</th>
+            <th>Momentum</th>
+            <th>Label</th>
+            <th>Explanation</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each metrics as metric}
+            <tr>
+              <td>{metric.canonical_name}</td>
+              <td>{metric.region}</td>
+              <td>{metric.current_score.toFixed(2)}</td>
+              <td>{metric.previous_score?.toFixed(2) ?? 'new'}</td>
+              <td>{formatSigned(metric.score_delta)}</td>
+              <td>{metric.rank_delta === null ? 'n/a' : formatSigned(metric.rank_delta)}</td>
+              <td>{formatSigned(metric.mention_delta)}</td>
+              <td>{metric.momentum_score.toFixed(2)}</td>
+              <td>{formatMomentumLabel(metric.momentum_label)}</td>
+              <td class="score-explanation" title={metric.factor_breakdown_json}>
+                {metric.explanation}
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  {:else}
+    <p class="empty-state">No momentum rows in this category.</p>
+  {/if}
+{/snippet}
+
+{#snippet MomentumDiagnosticList(items: MomentumDiagnostic[])}
+  {#if items.length > 0}
+    <div class="mention-preview">
+      {#each items as item}
+        <article class="mention-row">
+          <div>
+            <strong>{item.entity_name}</strong>
+            <span>
+              {formatMomentumLabel(item.momentum_label)}
+              {#if item.entity_type} · {item.entity_type}{/if}
+              {#if item.region} · {item.region}{/if}
+            </span>
+          </div>
+          <p>{item.reason}</p>
+          <span class="confidence">{item.source_record_key ?? 'local'}</span>
+        </article>
+      {/each}
+    </div>
+  {:else}
+    <p class="empty-state">No review-needed momentum diagnostics.</p>
   {/if}
 {/snippet}
 

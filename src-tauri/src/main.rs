@@ -37,6 +37,7 @@ fn main() {
             commands::weekly::aggregate_weekly_metrics,
             commands::weekly::aggregate_weekly_entity_metrics,
             commands::weekly::aggregate_cross_source_entity_scores,
+            commands::weekly::aggregate_entity_momentum_metrics,
             commands::reports::export_weekly_report_markdown,
             commands::reports::export_weekly_metrics_csv
         ])
